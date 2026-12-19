@@ -137,6 +137,7 @@ Allows changing the default OpenWrt upgrader settings, e.g.:
         "reconnect_retry_delay": 20,
         "reconnect_max_retries": 35,
         "upgrade_timeout": 90,
+        "non_critical_services": ["uhttpd", "dnsmasq", "cron"],
     }
 
 - ``reconnect_delay``: amount of seconds to wait before trying to connect
@@ -151,6 +152,14 @@ Allows changing the default OpenWrt upgrader settings, e.g.:
   closed after the upgrade command is launched on the device, useful in
   case the upgrade command hangs (it happens on older OpenWrt versions);
   defaults to ``90`` seconds
+- ``non_critical_services``: names of the init scripts of the services
+  which are stopped when the available memory of the device is smaller
+  than the firmware image, and which are started again if the upgrade is
+  aborted or cancelled; the upgrade waits for the processes of the stopped
+  services to end, for at most 10 seconds (the ``STOP_TIMEOUT`` attribute
+  of the upgrader class); defaults to ``["uhttpd", "dnsmasq",
+  "openwisp_config", "openwisp-config", "openwisp-monitoring", "cron",
+  "rpcd", "rssileds", "odhcpd", "log"]``
 
 ``OPENWISP_FIRMWARE_API_BASEURL``
 ---------------------------------

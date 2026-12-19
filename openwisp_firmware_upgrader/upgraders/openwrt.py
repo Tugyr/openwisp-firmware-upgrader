@@ -1,3 +1,4 @@
+import json
 import os
 import re
 import uuid
@@ -30,6 +31,9 @@ class OpenWrt(object):
     RECONNECT_MAX_RETRIES = OPENWRT_SETTINGS.get("reconnect_max_retries", 35)
     UPGRADE_TIMEOUT = OPENWRT_SETTINGS.get("upgrade_timeout", 90)
     UPGRADE_COMMAND = "{sysupgrade} -v {flags} {path}"
+    # seconds to wait for the processes of the stopped services to end,
+    # procd kills them 5 seconds after the stop by default
+    STOP_TIMEOUT = 10
     # path to sysupgrade command
     _SYSUPGRADE = "/sbin/sysupgrade"
     SCHEMA = {
@@ -229,18 +233,21 @@ class OpenWrt(object):
         self.log(_("Connection successful, starting upgrade..."), save=False)
         self.upgrade_operation.update_progress(UpgradeProgress.CONNECTION_SUCCESS)
 
-    _non_critical_services = [
-        "uhttpd",
-        "dnsmasq",
-        "openwisp_config",
-        "openwisp-config",
-        "openwisp-monitoring",
-        "cron",
-        "rpcd",
-        "rssileds",
-        "odhcpd",
-        "log",
-    ]
+    _non_critical_services = OPENWRT_SETTINGS.get(
+        "non_critical_services",
+        [
+            "uhttpd",
+            "dnsmasq",
+            "openwisp_config",
+            "openwisp-config",
+            "openwisp-monitoring",
+            "cron",
+            "rpcd",
+            "rssileds",
+            "odhcpd",
+            "log",
+        ],
+    )
 
     def check_memory(self, image_file):
         """
@@ -332,6 +339,7 @@ class OpenWrt(object):
         """
         Stops non critical services in order to free up memory.
         """
+        pids = self._get_non_critical_pids()
         for service in self._non_critical_services:
             initd = f"/etc/init.d/{service}"
             self.exec_command(
@@ -339,6 +347,50 @@ class OpenWrt(object):
             )
         self.exec_command("test -f /sbin/wifi && /sbin/wifi down")
         self._non_critical_services_stopped = True
+        self._wait_for_exit(pids)
+
+    def _get_non_critical_pids(self):
+        """
+        Returns the PIDs of the running processes of the non critical services.
+        """
+        output, exit_code = self.exec_command(
+            "ubus call service list", raise_unexpected_exit=False
+        )
+        # systems without procd do not have the ubus command
+        if exit_code == 127:
+            return []
+        if exit_code == 0:
+            # the output includes the standard error, if any
+            try:
+                services = json.loads(output)
+                return [
+                    instance["pid"]
+                    for name in self._non_critical_services
+                    for instance in services.get(name, {}).get("instances", {}).values()
+                    if instance.get("running")
+                ]
+            except (ValueError, KeyError, AttributeError):
+                pass
+        self.log(
+            _(
+                "Could not read the processes of the non critical services, "
+                "the upgrade does not wait for them to end."
+            )
+        )
+        return []
+
+    def _wait_for_exit(self, pids):
+        """
+        Waits until the processes have ended: the stop of a service returns
+        before its processes end and their memory is freed only after that.
+        """
+        if not pids:
+            return
+        running = " || ".join(f"[ -d /proc/{pid} ]" for pid in pids)
+        self.exec_command(
+            f"i=0; while [ $i -lt {self.STOP_TIMEOUT} ] && {{ {running}; }}; "
+            "do sleep 1; i=$((i + 1)); done"
+        )
 
     def _start_non_critical_services(self):
         """

@@ -1,4 +1,5 @@
 import io
+import json
 from contextlib import redirect_stderr, redirect_stdout
 from functools import partial
 from time import sleep
@@ -29,6 +30,20 @@ Device = swapper_load_model("config", "Device")
 
 
 TEST_CHECKSUM = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+# output of "ubus call service list": dropbear is not a non critical service
+SERVICE_LIST = json.dumps(
+    {
+        "uhttpd": {"instances": {"instance1": {"running": True, "pid": 1001}}},
+        "dnsmasq": {"instances": {"cfg01411c": {"running": True, "pid": 1002}}},
+        "cron": {"instances": {"instance1": {"running": False}}},
+        "rpcd": {},
+        "dropbear": {"instances": {"instance1": {"running": True, "pid": 1003}}},
+    }
+)
+WAIT_FOR_EXIT = (
+    f"i=0; while [ $i -lt {OpenWrt.STOP_TIMEOUT} ] && "
+    "{ [ -d /proc/1001 ] || [ -d /proc/1002 ]; }; do sleep 1; i=$((i + 1)); done"
+)
 
 
 def mocked_exec_upgrade_not_needed(command, exit_codes=None):
@@ -63,22 +78,12 @@ def mocked_exec_upgrade_success(
         # used in memory check tests
         "test -f /sbin/wifi && /sbin/wifi down": defaults,
         "test -f /sbin/wifi && /sbin/wifi up": defaults,
+        "ubus call service list": [SERVICE_LIST, 0],
+        WAIT_FOR_EXIT: defaults,
     }
 
     # Handle service control commands for cancellation tests
-    services = [
-        "uhttpd",
-        "dnsmasq",
-        "openwisp_config",
-        "openwisp-config",
-        "openwisp-monitoring",
-        "cron",
-        "rpcd",
-        "rssileds",
-        "odhcpd",
-        "log",
-    ]
-    for service in services:
+    for service in OpenWrt._non_critical_services:
         initd = f"/etc/init.d/{service}"
         cases[f"test -f {initd} && {initd} stop"] = defaults
         cases[f"test -f {initd} && {initd} start"] = defaults
@@ -709,18 +714,28 @@ class TestOpenwrtUpgrader(TestUpgraderMixin, TransactionTestCase):
         device_fw, device_conn, upgrade_op, output, _ = self._trigger_upgrade()
         self.assertTrue(device_conn.is_working)
         self.assertEqual(upgrade_op.status, "success")
-        self.assertEqual(exec_command.call_count, 23)
+        self.assertEqual(exec_command.call_count, 26)
+        self.assertEqual(exec_command.call_args_list[6][0][0], "ubus call service list")
         self.assertEqual(
-            exec_command.call_args_list[6][0][0],
+            exec_command.call_args_list[7][0][0],
             "test -f /etc/init.d/uhttpd && /etc/init.d/uhttpd stop",
         )
         self.assertEqual(
-            exec_command.call_args_list[15][0][0],
-            "test -f /etc/init.d/log && /etc/init.d/log stop",
+            exec_command.call_args_list[17][0][0],
+            "test -f /etc/init.d/collectd && /etc/init.d/collectd stop",
         )
         self.assertEqual(
-            exec_command.call_args_list[16][0][0],
+            exec_command.call_args_list[18][0][0],
             "test -f /sbin/wifi && /sbin/wifi down",
+        )
+        self.assertEqual(
+            exec_command.call_args_list[19][0][0],
+            WAIT_FOR_EXIT,
+            "the memory must be measured after the stopped processes have ended",
+        )
+        self.assertEqual(
+            exec_command.call_args_list[22][0][0],
+            "cat /proc/meminfo | grep MemAvailable",
         )
         self.assertEqual(putfo.call_count, 1)
         self.assertEqual(is_alive.call_count, 1)
@@ -752,7 +767,7 @@ class TestOpenwrtUpgrader(TestUpgraderMixin, TransactionTestCase):
         device_fw, device_conn, upgrade_op, output, _ = self._trigger_upgrade()
         self.assertTrue(device_conn.is_working)
         self.assertEqual(upgrade_op.status, "success")
-        self.assertEqual(exec_command.call_count, 25)
+        self.assertEqual(exec_command.call_count, 28)
         self.assertEqual(
             exec_command.call_args_list[5][0][0],
             "cat /proc/meminfo | grep MemAvailable",
@@ -788,17 +803,17 @@ class TestOpenwrtUpgrader(TestUpgraderMixin, TransactionTestCase):
         device_fw, device_conn, upgrade_op, output, _ = self._trigger_upgrade()
         self.assertTrue(device_conn.is_working)
         self.assertEqual(upgrade_op.status, "aborted")
-        self.assertEqual(exec_command.call_count, 31)
+        self.assertEqual(exec_command.call_count, 35)
         self.assertEqual(
-            exec_command.call_args_list[20][0][0],
+            exec_command.call_args_list[23][0][0],
             "test -f /etc/init.d/uhttpd && /etc/init.d/uhttpd start",
         )
         self.assertEqual(
-            exec_command.call_args_list[29][0][0],
-            "test -f /etc/init.d/log && /etc/init.d/log start",
+            exec_command.call_args_list[33][0][0],
+            "test -f /etc/init.d/collectd && /etc/init.d/collectd start",
         )
         self.assertEqual(
-            exec_command.call_args_list[30][0][0],
+            exec_command.call_args_list[34][0][0],
             "test -f /sbin/wifi && /sbin/wifi up",
         )
         self.assertEqual(putfo.call_count, 0)
@@ -829,17 +844,17 @@ class TestOpenwrtUpgrader(TestUpgraderMixin, TransactionTestCase):
         device_fw, device_conn, upgrade_op, output, _ = self._trigger_upgrade()
         self.assertTrue(device_conn.is_working)
         self.assertEqual(upgrade_op.status, "aborted")
-        self.assertEqual(exec_command.call_count, 32)
+        self.assertEqual(exec_command.call_count, 36)
         self.assertEqual(
-            exec_command.call_args_list[21][0][0],
+            exec_command.call_args_list[24][0][0],
             "test -f /etc/init.d/uhttpd && /etc/init.d/uhttpd start",
         )
         self.assertEqual(
-            exec_command.call_args_list[30][0][0],
-            "test -f /etc/init.d/log && /etc/init.d/log start",
+            exec_command.call_args_list[34][0][0],
+            "test -f /etc/init.d/collectd && /etc/init.d/collectd start",
         )
         self.assertEqual(
-            exec_command.call_args_list[31][0][0],
+            exec_command.call_args_list[35][0][0],
             "test -f /sbin/wifi && /sbin/wifi up",
         )
         self.assertEqual(putfo.call_count, 1)
@@ -925,6 +940,60 @@ class TestOpenwrtUpgrader(TestUpgraderMixin, TransactionTestCase):
                     self.assertIn(line, upgrade_op.log)
                 self.assertEqual(device_fw.installed, expected_status == "success")
 
+    def test_stop_non_critical_services(self):
+        def mocked_exec(output, exit_code):
+            def exec_command(command, **kwargs):
+                if command == "ubus call service list":
+                    return [output, exit_code]
+                return ["", 0]
+
+            return exec_command
+
+        unreadable = (
+            "Could not read the processes of the non critical services, "
+            "the upgrade does not wait for them to end."
+        )
+        for name, output, exit_code, logged in (
+            ("no listed service is running", '{"dropbear": {}, "cron": {}}', 0, []),
+            ("the device has no ubus command", "ubus: not found", 127, []),
+            ("ubus fails", "Command failed: Not found", 4, [unreadable]),
+            (
+                "the output is not JSON",
+                f"{SERVICE_LIST}\nWARNING: text written to the standard error",
+                0,
+                [unreadable],
+            ),
+            ("the output is not a JSON object", "null", 0, [unreadable]),
+            (
+                "a running instance has no PID",
+                '{"uhttpd": {"instances": {"instance1": {"running": true}}}}',
+                0,
+                [unreadable],
+            ),
+        ):
+            with self.subTest(name):
+                with (
+                    patch.object(
+                        OpenWrt,
+                        "exec_command",
+                        side_effect=mocked_exec(output, exit_code),
+                    ) as exec_command,
+                    patch.object(OpenWrt, "log") as log,
+                ):
+                    upgrader = OpenWrt(None, None)
+                    upgrader._stop_non_critical_services()
+                commands = [call[0][0] for call in exec_command.call_args_list]
+                self.assertEqual(commands[0], "ubus call service list")
+                self.assertEqual(
+                    commands[-1],
+                    "test -f /sbin/wifi && /sbin/wifi down",
+                    "no command is expected after the stops: no process has to end",
+                )
+                self.assertEqual(
+                    [str(call[0][0]) for call in log.call_args_list], logged
+                )
+                self.assertTrue(upgrader._non_critical_services_stopped)
+
     @patch("scp.SCPClient.putfo")
     def test_upgrade_cancellation_early_stage(self, _mock_putfo):
         """Test cancellation during early stages of upgrade"""
@@ -969,6 +1038,8 @@ class TestOpenwrtUpgrader(TestUpgraderMixin, TransactionTestCase):
         def mock_exec_command(cmd, **_kwargs):
             if "start" in cmd:
                 service_restart_calls.append(cmd)
+            if cmd == "ubus call service list":
+                return ["{}", 0]
             # Always return success for this test
             return ["", 0]
 

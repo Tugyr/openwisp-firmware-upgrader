@@ -231,6 +231,19 @@ OPENWISP_FIRMWARE_UPGRADER_OPENWRT_SETTINGS = {
     "reconnect_retry_delay": 30,
     "reconnect_max_retries": 10,
     "upgrade_timeout": 80,
+    "non_critical_services": [
+        "uhttpd",
+        "dnsmasq",
+        "openwisp_config",
+        "openwisp-config",
+        "openwisp-monitoring",
+        "cron",
+        "rpcd",
+        "rssileds",
+        "odhcpd",
+        "log",
+        "collectd",
+    ],
 }
 
 if os.environ.get("SAMPLE_APP", False):
