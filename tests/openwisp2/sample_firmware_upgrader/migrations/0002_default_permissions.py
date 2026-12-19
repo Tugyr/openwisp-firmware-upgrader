@@ -8,6 +8,13 @@ from openwisp_firmware_upgrader.migrations import create_permissions_for_default
 def create_permissions_for_default_groups_helper(apps, schema_editor):
     app_label = "sample_firmware_upgrader"
     create_permissions_for_default_groups(apps, schema_editor, app_label)
+    create_permissions_for_default_groups(
+        apps,
+        schema_editor,
+        app_label,
+        operators_read_only_admins_manage=("builddistribution",),
+        admins_can_manage=(),
+    )
 
 
 class Migration(migrations.Migration):

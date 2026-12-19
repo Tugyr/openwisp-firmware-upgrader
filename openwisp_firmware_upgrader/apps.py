@@ -30,6 +30,7 @@ class FirmwareUpdaterConfig(ApiAppConfig):
         self.connect_device_signals()
         self.connect_upgrade_signals()
         self.connect_delete_signals()
+        self.connect_distribution_signals()
 
     def register_menu_groups(self):
         register_menu_group(
@@ -52,6 +53,12 @@ class FirmwareUpdaterConfig(ApiAppConfig):
                     3: {
                         "label": _("Mass Upgrade Operations"),
                         "model": get_model_name(self.label, "BatchUpgradeOperation"),
+                        "name": "changelist",
+                        "icon": "ow-mass-upgrade",
+                    },
+                    4: {
+                        "label": _("Distributions"),
+                        "model": get_model_name(self.label, "BuildDistribution"),
                         "name": "changelist",
                         "icon": "ow-mass-upgrade",
                     },
@@ -121,6 +128,21 @@ class FirmwareUpdaterConfig(ApiAppConfig):
             FirmwareImage.organization_pre_delete_handler,
             sender=Organization,
             dispatch_uid="organization.pre_delete.firmware_files",
+        )
+
+    def connect_distribution_signals(self):
+        BuildDistribution = load_model("firmware_upgrader", "BuildDistribution")
+        Device = load_model("config", "Device")
+
+        checksum_requested.connect(
+            BuildDistribution.checksum_requested_handler,
+            sender=Device,
+            dispatch_uid="device.checksum_requested.firmware_check",
+        )
+        pre_delete.connect(
+            BuildDistribution.pre_delete_handler,
+            sender=BuildDistribution,
+            dispatch_uid="build_distribution.pre_delete.pause",
         )
 
 

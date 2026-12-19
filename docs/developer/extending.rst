@@ -170,8 +170,19 @@ Once you have created the models, add the following to your
     FIRMWARE_UPGRADER_DEVICEFIRMWARE_MODEL = "myupgrader.DeviceFirmware"
     FIRMWARE_UPGRADER_BATCHUPGRADEOPERATION_MODEL = "myupgrader.BatchUpgradeOperation"
     FIRMWARE_UPGRADER_UPGRADEOPERATION_MODEL = "myupgrader.UpgradeOperation"
+    FIRMWARE_UPGRADER_BUILDDISTRIBUTION_MODEL = "myupgrader.BuildDistribution"
+    FIRMWARE_UPGRADER_DISTRIBUTIONUPGRADE_MODEL = "myupgrader.DistributionUpgrade"
 
 Substitute ``myupgrader`` with the name you chose in step 1.
+
+.. note::
+
+    A project which already extends this module must add the
+    ``BuildDistribution`` and ``DistributionUpgrade`` models and their two
+    swapper settings, ``FIRMWARE_UPGRADER_BUILDDISTRIBUTION_MODEL`` and
+    ``FIRMWARE_UPGRADER_DISTRIBUTIONUPGRADE_MODEL``, before it upgrades to
+    the version which introduces :doc:`distributions
+    <../user/distributions>`: otherwise the app fails to start.
 
 9. Create Database Migrations
 -----------------------------

@@ -428,4 +428,124 @@ class Migration(migrations.Migration):
             name="build",
             unique_together={("category", "version")},
         ),
+        migrations.CreateModel(
+            name="BuildDistribution",
+            fields=[
+                (
+                    "id",
+                    models.UUIDField(
+                        default=uuid.uuid4,
+                        editable=False,
+                        primary_key=True,
+                        serialize=False,
+                    ),
+                ),
+                (
+                    "created",
+                    model_utils.fields.AutoCreatedField(
+                        default=django.utils.timezone.now,
+                        editable=False,
+                        verbose_name="created",
+                    ),
+                ),
+                (
+                    "modified",
+                    model_utils.fields.AutoLastModifiedField(
+                        default=django.utils.timezone.now,
+                        editable=False,
+                        verbose_name="modified",
+                    ),
+                ),
+                (
+                    "all_devices",
+                    models.BooleanField(
+                        default=False,
+                        help_text="All devices of the organization of the build category; of every organization if the category is shared.",
+                        verbose_name="all devices",
+                    ),
+                ),
+                (
+                    "start_at",
+                    models.DateTimeField(
+                        blank=True,
+                        help_text="Until then the distribution gives its build to no device; empty: at once.",
+                        null=True,
+                        verbose_name="start time",
+                    ),
+                ),
+                (
+                    "paused",
+                    models.BooleanField(
+                        default=False,
+                        help_text="No new upgrade starts; the devices that already have the build keep it.",
+                        verbose_name="paused",
+                    ),
+                ),
+                ("details", models.CharField(blank=True, max_length=64, null=True)),
+                (
+                    "build",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.CASCADE,
+                        related_name="distributions",
+                        to=swapper.get_model_name("firmware_upgrader", "Build"),
+                    ),
+                ),
+                (
+                    "devices",
+                    models.ManyToManyField(
+                        blank=True,
+                        help_text="These devices. Overrides builds distributed to their groups or to all devices.",
+                        to=settings.CONFIG_DEVICE_MODEL,
+                        verbose_name="devices",
+                    ),
+                ),
+                (
+                    "groups",
+                    models.ManyToManyField(
+                        blank=True,
+                        help_text="The devices of these groups. Overrides builds distributed to all devices.",
+                        to=settings.CONFIG_DEVICEGROUP_MODEL,
+                        verbose_name="device groups",
+                    ),
+                ),
+            ],
+            options={
+                "verbose_name": "Distribution",
+                "verbose_name_plural": "Distributions",
+                "abstract": False,
+            },
+        ),
+        migrations.CreateModel(
+            name="DistributionUpgrade",
+            fields=[
+                (
+                    "operation",
+                    models.OneToOneField(
+                        on_delete=django.db.models.deletion.CASCADE,
+                        primary_key=True,
+                        related_name="distribution_upgrade",
+                        serialize=False,
+                        to=swapper.get_model_name(
+                            "firmware_upgrader", "UpgradeOperation"
+                        ),
+                    ),
+                ),
+                ("counted", models.BooleanField(default=True)),
+                ("failure_notified", models.BooleanField(default=False)),
+                ("details", models.CharField(blank=True, max_length=64, null=True)),
+                (
+                    "distribution",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.CASCADE,
+                        related_name="upgrades",
+                        to=swapper.get_model_name(
+                            "firmware_upgrader", "BuildDistribution"
+                        ),
+                    ),
+                ),
+            ],
+            options={
+                "abstract": False,
+            },
+        ),
     ]

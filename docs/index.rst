@@ -23,6 +23,7 @@ For a comprehensive overview of features, please refer to the
     ./user/quickstart.rst
     ./user/upgrade-status.rst
     ./user/automatic-device-firmware-detection.rst
+    ./user/distributions.rst
     ./user/custom-firmware-upgrader.rst
     ./user/rest-api.rst
     ./user/websocket-api.rst

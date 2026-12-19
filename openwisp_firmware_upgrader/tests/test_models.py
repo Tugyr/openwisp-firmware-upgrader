@@ -194,6 +194,30 @@ class TestModels(TestUpgraderMixin, TestCase):
             device_fw.full_clean()
         self.assertIn("related connection", str(ctx.exception))
 
+    @mock.patch.object(upgrade_firmware, "delay")
+    def test_device_fw_start_upgrade(self, delay):
+        device_fw = self._create_device_firmware(installed=True)
+
+        with self.subTest("the upgrade to the installed image is started"):
+            with self.captureOnCommitCallbacks(execute=True):
+                operation = device_fw.start_upgrade(device_fw.image, {"c": True})
+            device_fw.refresh_from_db()
+            self.assertFalse(device_fw.installed)
+            self.assertEqual(operation.device, device_fw.device)
+            self.assertEqual(operation.image, device_fw.image)
+            self.assertEqual(operation.upgrade_options, {"c": True})
+            self.assertIsNone(operation.batch)
+            delay.assert_called_once_with(operation.pk)
+
+        with self.subTest("a device without connection is refused"):
+            DeviceFirmware.objects.filter(pk=device_fw.pk).update(installed=True)
+            device_fw.device.deviceconnection_set.all().delete()
+            with self.assertRaises(ValidationError):
+                device_fw.start_upgrade(device_fw.image, {})
+            device_fw.refresh_from_db()
+            self.assertTrue(device_fw.installed)
+            self.assertEqual(UpgradeOperation.objects.count(), 1)
+
     def test_device_firmware_missing_required_fields(self):
         with self.assertRaises(ValidationError) as cm:
             DeviceFirmware().full_clean()

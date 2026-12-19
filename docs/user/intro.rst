@@ -11,6 +11,8 @@ Firmware Upgrader: Features
 - Single device upgrade
 - Mass upgrades with possibility of filtering by device group and/or
   geographic location
+- :doc:`Distributions <distributions>` which keep devices on a build
+  automatically
 - Possibility to divide firmware images in categories
 - :doc:`REST API <rest-api>`
 - :doc:`Possibility of writing custom upgraders

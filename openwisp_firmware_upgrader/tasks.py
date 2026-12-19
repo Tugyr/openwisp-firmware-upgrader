@@ -6,6 +6,7 @@ from celery import shared_task
 from celery.exceptions import SoftTimeLimitExceeded
 from django.core.cache import cache
 from django.core.exceptions import ObjectDoesNotExist
+from django.db import OperationalError
 from django.utils.translation import gettext_lazy as _
 from kombu.serialization import prepare_accept_content
 from kombu.transport import redis as kombu_redis
@@ -14,6 +15,7 @@ from kombu.utils.json import loads
 from openwisp_utils.tasks import OpenwispCeleryTask
 
 from . import settings as app_settings
+from .distribution import check_firmware
 from .exceptions import RecoverableFailure
 from .swapper import load_model
 
@@ -228,3 +230,29 @@ def operations_in_broker():
             if len(args) == 1:
                 found.add(str(args[0]))
     return found
+
+
+# a database which locks on concurrent writes raises OperationalError
+@shared_task(
+    base=OpenwispCeleryTask,
+    autoretry_for=(OperationalError,),
+    max_retries=3,
+    retry_backoff=True,
+)
+def check_device_firmware(device_id):
+    """
+    Starts the upgrade of the device to the
+    build distributed to it, if it is needed
+    """
+    # one check per device at a time, on every database backend
+    lock = f"firmware_upgrader:distribution:lock:{device_id}"
+    if not cache.add(lock, True, LOCK_TIMEOUT):
+        logger.info(
+            "Firmware check of device %s skipped: another check holds the lock",
+            device_id,
+        )
+        return
+    try:
+        check_firmware(device_id)
+    finally:
+        cache.delete(lock)

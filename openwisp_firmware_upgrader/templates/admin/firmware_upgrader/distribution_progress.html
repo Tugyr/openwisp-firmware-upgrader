@@ -1,0 +1,60 @@
+{% load i18n %}
+<fieldset class="module aligned">
+  <div class="form-row">
+    <div>
+      <div class="flex-container">
+        <label>{% trans "Status" %}:</label>
+        <div class="readonly"><strong>{{ status }}</strong>, {{ progress }}</div>
+      </div>
+    </div>
+  </div>
+</fieldset>
+{% if can_change %}
+<form method="post" action="{% if distribution.paused %}{{ resume_url }}{% else %}{{ pause_url }}{% endif %}{{ state_query }}">
+  {% csrf_token %}
+  <input type="submit" value="{% if distribution.paused %}{% trans "Resume" %}{% else %}{% trans "Pause" %}{% endif %}">
+</form>
+{% endif %}
+{% if distribution.scheduled %}
+<p>
+  {% blocktrans %}Scheduled: starts at {{ start }}. Until then it gives its build to no device.{% endblocktrans %}
+</p>
+{% else %}
+<p>
+  {% if state_filter %}<a href="?">{% trans "all" %}</a>{% else %}<strong>{% trans "all" %}</strong>{% endif %}
+  {% for value, label, count in counts %}
+  | {% if value == state_filter %}<strong>{{ label }}: {{ count }}</strong>{% else %}<a href="?state={{ value|urlencode }}">{{ label }}</a>: {{ count }}{% endif %}
+  {% endfor %}
+</p>
+<table>
+  <thead>
+    <tr>
+      <th>{% trans "Device" %}</th>
+      <th>{% trans "Installed" %}</th>
+      <th>{% trans "State" %}</th>
+      <th>{% trans "Upgrade log" %}</th>
+      <th></th>
+    </tr>
+  </thead>
+  <tbody>
+    {% for row in rows %}
+    <tr>
+      <td><a href="{{ row.url }}">{{ row.name }}</a></td>
+      <td>{{ row.installed }}</td>
+      <td>{{ row.state }}</td>
+      <td>{% if row.operation_url %}<a href="{{ row.operation_url }}">{% trans "log" %}</a>{% endif %}</td>
+      <td>
+        {% if row.resume_url %}
+        <form method="post" action="{{ row.resume_url }}{{ state_query }}">
+          {% csrf_token %}
+          <input type="submit" value="{% trans "Resume" %}">
+        </form>
+        {% endif %}
+      </td>
+    </tr>
+    {% empty %}
+    <tr><td colspan="5">{% trans "No devices." %}</td></tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% endif %}

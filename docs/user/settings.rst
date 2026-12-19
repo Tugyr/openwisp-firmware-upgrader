@@ -161,6 +161,49 @@ Allows changing the default OpenWrt upgrader settings, e.g.:
   "openwisp_config", "openwisp-config", "openwisp-monitoring", "cron",
   "rpcd", "rssileds", "odhcpd", "log"]``
 
+.. _openwisp_firmware_upgrader_distribution_attempts:
+
+``OPENWISP_FIRMWARE_UPGRADER_DISTRIBUTION_ATTEMPTS``
+----------------------------------------------------
+
+============ =======
+**type**:    ``int``
+**default**: ``3``
+============ =======
+
+The number of upgrade operations in a row after which a :doc:`distribution
+<distributions>` stops upgrading a device which still does not have its
+build, until it is resumed. These are the last finished upgrade operations
+of the device, whatever their status (failed, aborted, or even successful
+when the device still does not have the build afterwards, for example
+because it does not report the OS identifier of the build), and all of
+them must have been started by the distribution. It must be a positive
+integer.
+
+.. _openwisp_firmware_upgrader_distribution_upgrade_options:
+
+``OPENWISP_FIRMWARE_UPGRADER_DISTRIBUTION_UPGRADE_OPTIONS``
+-----------------------------------------------------------
+
+============ ========
+**type**:    ``dict``
+**default**: ``{}``
+============ ========
+
+The upgrade options of the upgrade operations which :doc:`distributions
+<distributions>` start, e.g.:
+
+.. code-block:: python
+
+    OPENWISP_FIRMWARE_UPGRADER_DISTRIBUTION_UPGRADE_OPTIONS = {
+        "c": True,
+        "u": True,
+    }
+
+With the default value, ``{}``, the upgrader still applies its own default
+options: the OpenWrt upgrader, for example, preserves the changed files in
+``/etc/`` (``-c``).
+
 ``OPENWISP_FIRMWARE_API_BASEURL``
 ---------------------------------
 

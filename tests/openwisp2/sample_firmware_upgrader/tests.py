@@ -20,6 +20,12 @@ from openwisp_firmware_upgrader.tests.test_api import (
 from openwisp_firmware_upgrader.tests.test_api import (
     TestOrgAPIMixin as BaseTestOrgAPIMixin,
 )
+from openwisp_firmware_upgrader.tests.test_distribution import (
+    TestDistribution as BaseTestDistribution,
+)
+from openwisp_firmware_upgrader.tests.test_distribution import (
+    TestDistributionAdmin as BaseTestDistributionAdmin,
+)
 from openwisp_firmware_upgrader.tests.test_models import TestModels as BaseTestModels
 from openwisp_firmware_upgrader.tests.test_models import (
     TestModelsTransaction as BaseTestModelsTransaction,
@@ -167,6 +173,14 @@ class TestOrgAPIMixin(BaseTestOrgAPIMixin):
     pass
 
 
+class TestDistribution(BaseTestDistribution):
+    pass
+
+
+class TestDistributionAdmin(BaseTestDistributionAdmin):
+    pass
+
+
 # this is necessary to avoid excuting the base test suites
 del BaseTestModels
 del BaseTestAdmin
@@ -181,3 +195,5 @@ del BaseTestCategoryViews
 del BaseTestBatchUpgradeOperationViews
 del BaseTestFirmwareImageViews
 del BaseTestOrgAPIMixin
+del BaseTestDistribution
+del BaseTestDistributionAdmin

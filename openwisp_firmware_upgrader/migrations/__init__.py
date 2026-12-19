@@ -14,7 +14,19 @@ def create_default_permissions(apps, schema_editor):
         app_config.models_module = None
 
 
-def create_permissions_for_default_groups(apps, schema_editor, app_label):
+def create_permissions_for_default_groups(
+    apps,
+    schema_editor,
+    app_label,
+    operators_read_only_admins_manage=(
+        "build",
+        "devicefirmware",
+        "firmwareimage",
+        "batchupgradeoperation",
+        "upgradeoperation",
+    ),
+    admins_can_manage=("category",),
+):
     create_default_permissions(apps, schema_editor)
     group_model = getattr(
         settings, "OPENWISP_USERS_GROUP_MODEL", "openwisp_users.Group"
@@ -29,14 +41,6 @@ def create_permissions_for_default_groups(apps, schema_editor, app_label):
     except Group.DoesNotExist:
         return
 
-    operators_read_only_admins_manage = [
-        "build",
-        "devicefirmware",
-        "firmwareimage",
-        "batchupgradeoperation",
-        "upgradeoperation",
-    ]
-    admins_can_manage = ["category"]
     manage_operations = ["add", "change", "delete", "view"]
 
     for action in manage_operations:

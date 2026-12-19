@@ -261,6 +261,12 @@ if os.environ.get("SAMPLE_APP", False):
     FIRMWARE_UPGRADER_UPGRADEOPERATION_MODEL = (
         "sample_firmware_upgrader.UpgradeOperation"
     )
+    FIRMWARE_UPGRADER_BUILDDISTRIBUTION_MODEL = (
+        "sample_firmware_upgrader.BuildDistribution"
+    )
+    FIRMWARE_UPGRADER_DISTRIBUTIONUPGRADE_MODEL = (
+        "sample_firmware_upgrader.DistributionUpgrade"
+    )
 
     # For controller extended apps:
     # Replace Connection

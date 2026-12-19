@@ -5,6 +5,7 @@ from pathlib import Path
 
 import jsonschema
 import swapper
+from django.core.cache import cache
 from django.core.exceptions import ObjectDoesNotExist, ValidationError
 from django.core.validators import MaxValueValidator
 from django.db import models, transaction
@@ -12,6 +13,7 @@ from django.db.models import Q
 from django.utils import timezone
 from django.utils.functional import cached_property
 from django.utils.translation import gettext_lazy as _
+from django.utils.translation import ngettext
 from private_storage.fields import PrivateFileField
 
 from openwisp_controller.connection.exceptions import NoWorkingDeviceConnectionError
@@ -40,6 +42,7 @@ from ..signals import firmware_upgrader_log_updated
 from ..swapper import get_model_name, load_model
 from ..tasks import (
     batch_upgrade_operation,
+    check_device_firmware,
     create_all_device_firmwares,
     create_device_firmware,
     requeue_lost_upgrades,
@@ -55,6 +58,8 @@ from ..utils import (
 logger = logging.getLogger(__name__)
 PROGRESS_MIN = 0
 PROGRESS_MAX = 100
+# seconds in which the checksum requests of a device start one firmware check
+FIRMWARE_CHECK_DEBOUNCE = 60
 
 
 class UpgradeOptionsMixin(models.Model):
@@ -472,6 +477,18 @@ class AbstractDeviceFirmware(TimeStampedEditableModel):
         # once changes are committed to the database
         transaction.on_commit(partial(upgrade_firmware.delay, operation.pk))
         return operation
+
+    def start_upgrade(self, image, upgrade_options):
+        """
+        Starts the upgrade of the device to ``image`` and returns the upgrade operation.
+        """
+        self.image = image
+        # Not installed until the upgrade succeeds; full_clean() then also requires
+        # a connection to upgrade the device through.
+        self.installed = False
+        self.full_clean()
+        self.save(upgrade=False)
+        return self.create_upgrade_operation(None, upgrade_options=upgrade_options)
 
     @classmethod
     def create_for_device(cls, device, firmware_image=None):
@@ -1107,3 +1124,193 @@ class AbstractUpgradeOperation(UpgradeOptionsMixin, TimeStampedEditableModel):
     @property
     def upgrader_class(self):
         return get_upgrader_class_for_device(self.device)
+
+
+class AbstractBuildDistribution(TimeStampedEditableModel):
+    """
+    Gives a build to devices: each of them is upgraded to it
+    automatically when it requests the checksum of its configuration.
+    """
+
+    build = models.ForeignKey(
+        get_model_name("Build"),
+        on_delete=models.CASCADE,
+        related_name="distributions",
+    )
+    all_devices = models.BooleanField(
+        _("all devices"),
+        default=False,
+        help_text=_(
+            "All devices of the organization of the build category; "
+            "of every organization if the category is shared."
+        ),
+    )
+    groups = models.ManyToManyField(
+        swapper.get_model_name("config", "DeviceGroup"),
+        blank=True,
+        verbose_name=_("device groups"),
+        help_text=_(
+            "The devices of these groups. "
+            "Overrides builds distributed to all devices."
+        ),
+    )
+    devices = models.ManyToManyField(
+        swapper.get_model_name("config", "Device"),
+        blank=True,
+        verbose_name=_("devices"),
+        help_text=_(
+            "These devices. Overrides builds distributed "
+            "to their groups or to all devices."
+        ),
+    )
+    start_at = models.DateTimeField(
+        _("start time"),
+        null=True,
+        blank=True,
+        help_text=_(
+            "Until then the distribution gives its build to no device; "
+            "empty: at once."
+        ),
+    )
+    paused = models.BooleanField(
+        _("paused"),
+        default=False,
+        help_text=_(
+            "No new upgrade starts; the devices " "that already have the build keep it."
+        ),
+    )
+
+    class Meta:
+        abstract = True
+        verbose_name = _("Distribution")
+        verbose_name_plural = _("Distributions")
+
+    def __str__(self):
+        # a deleted distribution has lost its groups and devices
+        if self.pk is None:
+            return str(self.build)
+        return f"{self.build}: {self.audience_summary()}"
+
+    def audience_summary(self):
+        return self.summarize_audience(
+            self.all_devices, self.groups.count(), self.devices.count()
+        )
+
+    @staticmethod
+    def summarize_audience(all_devices, group_count, device_count):
+        """
+        Names the kind and the number of the devices a build is given to.
+        """
+        parts = [str(_("all devices"))] if all_devices else []
+        if group_count:
+            parts.append(
+                ngettext("%(count)d group", "%(count)d groups", group_count)
+                % {"count": group_count}
+            )
+        if device_count:
+            parts.append(
+                ngettext("%(count)d device", "%(count)d devices", device_count)
+                % {"count": device_count}
+            )
+        return ", ".join(parts) or str(_("no audience"))
+
+    def audience(self):
+        """
+        Names each group and device the build is given to.
+        """
+        parts = [_("all devices")] if self.all_devices else []
+        parts += [
+            _("group %(group)s") % {"group": group} for group in self.groups.all()
+        ]
+        parts += [
+            _("device %(device)s") % {"device": device} for device in self.devices.all()
+        ]
+        return ", ".join(str(part) for part in parts) or str(_("no audience"))
+
+    @property
+    def scheduled(self):
+        return self.start_at is not None and self.start_at > timezone.now()
+
+    def pause(self):
+        """
+        Stops starting upgrades and cancels the upgrades
+        of the distribution which have not started flashing.
+        """
+        with transaction.atomic():
+            # Written first, which locks the row that the start of an upgrade
+            # locks to check the flag: a concurrent start either has committed
+            # its operation, which is cancelled below, or waits and finds the pause.
+            self._meta.model.objects.filter(pk=self.pk).update(paused=True)
+            self.paused = True
+            in_progress = self.upgrades.filter(
+                operation__status="in-progress"
+            ).select_related("operation")
+            for upgrade in in_progress.iterator():
+                try:
+                    upgrade.operation.cancel()
+                except ValueError:
+                    # flashing has started or the operation has just finished
+                    pass
+
+    def resume(self, device=None):
+        """
+        Starts upgrading again and forgets the past failed attempts,
+        of only one device if specified.
+        """
+        with transaction.atomic():
+            # a running upgrade is no past attempt: it still counts when it fails
+            upgrades = self.upgrades.exclude(operation__status="in-progress")
+            if device is None:
+                self._meta.model.objects.filter(pk=self.pk).update(paused=False)
+                self.paused = False
+            else:
+                upgrades = upgrades.filter(operation__device=device)
+            upgrades.update(counted=False)
+
+    @classmethod
+    def checksum_requested_handler(cls, instance, **kwargs):
+        """
+        Schedules the firmware check of the device which requested its checksum.
+        """
+        # The signal is sent with Signal.send():
+        # an exception raised here would fail the request of the device.
+        try:
+            key = f"firmware_upgrader:distribution:debounce:{instance.pk}"
+            if cache.add(key, True, FIRMWARE_CHECK_DEBOUNCE):
+                check_device_firmware.delay(str(instance.pk))
+        except Exception:
+            logger.exception(
+                "Could not schedule the firmware check of device %s", instance.pk
+            )
+
+    @classmethod
+    def pre_delete_handler(cls, instance, **kwargs):
+        """
+        Cancels the upgrades of a deleted distribution which have not
+        started flashing, whichever way the distribution is deleted.
+        """
+        instance.pause()
+
+
+class AbstractDistributionUpgrade(models.Model):
+    """
+    Marks an upgrade operation as started by a distribution.
+    """
+
+    operation = models.OneToOneField(
+        get_model_name("UpgradeOperation"),
+        on_delete=models.CASCADE,
+        primary_key=True,
+        related_name="distribution_upgrade",
+    )
+    distribution = models.ForeignKey(
+        get_model_name("BuildDistribution"),
+        on_delete=models.CASCADE,
+        related_name="upgrades",
+    )
+    # whether the operation counts as an attempt of the distribution
+    counted = models.BooleanField(default=True)
+    failure_notified = models.BooleanField(default=False)
+
+    class Meta:
+        abstract = True

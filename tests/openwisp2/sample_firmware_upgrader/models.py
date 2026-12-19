@@ -3,8 +3,10 @@ from django.db import models
 from openwisp_firmware_upgrader.base.models import (
     AbstractBatchUpgradeOperation,
     AbstractBuild,
+    AbstractBuildDistribution,
     AbstractCategory,
     AbstractDeviceFirmware,
+    AbstractDistributionUpgrade,
     AbstractFirmwareImage,
     AbstractUpgradeOperation,
 )
@@ -44,4 +46,14 @@ class BatchUpgradeOperation(DetailsModel, AbstractBatchUpgradeOperation):
 
 class UpgradeOperation(DetailsModel, AbstractUpgradeOperation):
     class Meta(AbstractUpgradeOperation.Meta):
+        abstract = False
+
+
+class BuildDistribution(DetailsModel, AbstractBuildDistribution):
+    class Meta(AbstractBuildDistribution.Meta):
+        abstract = False
+
+
+class DistributionUpgrade(DetailsModel, AbstractDistributionUpgrade):
+    class Meta(AbstractDistributionUpgrade.Meta):
         abstract = False

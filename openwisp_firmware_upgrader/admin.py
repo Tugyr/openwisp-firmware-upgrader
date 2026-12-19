@@ -1,22 +1,30 @@
 import json
 import logging
+from collections import defaultdict
+from contextvars import ContextVar
 from datetime import timedelta
+from urllib.parse import urlencode
 
 import reversion
+import semver
 import swapper
 from django import forms
 from django.conf import settings
 from django.contrib import admin, messages
 from django.contrib.admin.actions import delete_selected
 from django.contrib.admin.helpers import ACTION_CHECKBOX_NAME
-from django.core.exceptions import ValidationError
+from django.core.exceptions import BadRequest, PermissionDenied, ValidationError
 from django.core.paginator import InvalidPage, Paginator
 from django.core.serializers.json import DjangoJSONEncoder
+from django.db.models import Count
 from django.forms.formsets import DELETION_FIELD_NAME
-from django.shortcuts import redirect
+from django.http import Http404
+from django.shortcuts import get_object_or_404, redirect
 from django.template.response import TemplateResponse
 from django.templatetags.static import static
-from django.urls import resolve, reverse
+from django.urls import path, resolve, reverse
+from django.utils import timezone
+from django.utils.formats import date_format
 from django.utils.html import format_html
 from django.utils.safestring import mark_safe
 from django.utils.timezone import localtime
@@ -33,6 +41,7 @@ from openwisp_utils.admin import (
 )
 
 from . import settings as app_settings
+from .distribution import State, distribution_status, evaluate
 from .filters import (
     BuildCategoryFilter,
     BuildCategoryOrganizationFilter,
@@ -53,6 +62,8 @@ DeviceFirmware = load_model("DeviceFirmware")
 FirmwareImage = load_model("FirmwareImage")
 Category = load_model("Category")
 Build = load_model("Build")
+BuildDistribution = load_model("BuildDistribution")
+DistributionUpgrade = load_model("DistributionUpgrade")
 Device = swapper.load_model("config", "Device")
 DeviceConnection = swapper.load_model("connection", "DeviceConnection")
 Organization = swapper.load_model("openwisp_users", "Organization")
@@ -175,6 +186,228 @@ class BatchUpgradeConfirmationForm(forms.ModelForm):
         }
 
 
+# computed columns of every object on the changelist page being rendered, by pk
+page_columns = ContextVar("firmware_upgrader_page_columns", default=None)
+DISTRIBUTION_DEVICE_STATES = (
+    State.UPDATING,
+    State.PENDING,
+    State.PAUSED,
+    State.FAILED,
+    State.UP_TO_DATE,
+)
+
+
+def render_with_page_columns(response, compute):
+    context = getattr(response, "context_data", None) or {}
+    if "cl" not in context:
+        return response
+    token = page_columns.set(compute(context["cl"].result_list))
+    # the template would render after the view returns, when the columns are unset
+    try:
+        response.render()
+    finally:
+        page_columns.reset(token)
+    return response
+
+
+def page_column(obj):
+    columns = page_columns.get()
+    if columns is None:
+        raise RuntimeError("Computed columns exist only while a changelist renders")
+    return columns[obj.pk]
+
+
+def change_url(model, pk):
+    opts = model._meta
+    return reverse(f"admin:{opts.app_label}_{opts.model_name}_change", args=[pk])
+
+
+def managed_devices(request):
+    devices = Device.objects.all()
+    if request.user.is_superuser:
+        return devices
+    return devices.filter(organization_id__in=request.user.organizations_managed)
+
+
+def targeted_devices(request, distributions):
+    """
+    Returns the (device, evaluation) pairs of the devices
+    which each distribution gives its build to, by distribution pk.
+    """
+    organization_ids = {d.build.category.organization_id for d in distributions}
+    devices = managed_devices(request).order_by("name")
+    if None not in organization_ids:
+        devices = devices.filter(organization_id__in=organization_ids)
+    devices = list(devices)
+    evaluations = evaluate(devices)
+    targeted = defaultdict(list)
+    for device in devices:
+        evaluation = evaluations[device.pk]
+        if evaluation.target is not None:
+            targeted[evaluation.target.distribution_id].append((device, evaluation))
+    return targeted
+
+
+def relation_counts(distributions, relation):
+    """
+    Returns the number of objects related to each distribution, by distribution pk.
+    """
+    # one query per relation: joining both would multiply their rows
+    return dict(
+        BuildDistribution.objects.filter(pk__in=[d.pk for d in distributions])
+        .annotate(number=Count(relation))
+        .values_list("pk", "number")
+    )
+
+
+def progress_text(states):
+    return _("%(done)s of %(total)s up to date") % {
+        "done": states.count(State.UP_TO_DATE),
+        "total": len(states),
+    }
+
+
+def start_text(distribution):
+    if distribution.start_at is None:
+        return _("at once")
+    # With seconds: the form takes them, and the minute alone can read as passed
+    # while the distribution is still scheduled.
+    return date_format(localtime(distribution.start_at), "Y-m-d H:i:s T")
+
+
+class BuildDistributionFormSet(forms.BaseInlineFormSet):
+    def add_fields(self, form, index):
+        super().add_fields(form, index)
+        if DELETION_FIELD_NAME in form.fields:
+            form.fields[DELETION_FIELD_NAME].label = _(
+                "Delete: its devices go back to the build that another "
+                "distribution gives them, if any"
+            )
+
+    def clean(self):
+        super().clean()
+        kept = [
+            form
+            for form in self.forms
+            if (not form.instance._state.adding or form.has_changed())
+            and not self._should_delete_form(form)
+        ]
+        if not kept:
+            return
+        build = self.instance
+        try:
+            semver.Version.parse(build.version)
+        except ValueError:
+            raise ValidationError(
+                _(
+                    'The version "%(version)s" is not a semantic version: '
+                    "a build with such a version cannot be distributed."
+                )
+                % {"version": build.version}
+            )
+        now = timezone.now()
+        for form in kept:
+            if not any(
+                form.cleaned_data.get(field)
+                for field in ("all_devices", "groups", "devices")
+            ):
+                form.add_error(
+                    None,
+                    _(
+                        "A distribution needs an audience: all devices, "
+                        "device groups or devices."
+                    ),
+                )
+            stored = form.initial.get("start_at")
+            in_effect = not form.instance._state.adding and (
+                stored is None or stored <= now
+            )
+            start_at = form.cleaned_data.get("start_at")
+            if in_effect and start_at is not None and start_at > now:
+                form.add_error(
+                    "start_at",
+                    _(
+                        "This distribution is already in effect and cannot be "
+                        "scheduled again: pause it instead."
+                    ),
+                )
+        # without a valid category the build form shows its own error
+        if build.category_id is None:
+            return
+        organization = build.category.organization
+        if organization is None:
+            return
+        for form in kept:
+            for field in ("groups", "devices"):
+                foreign = [
+                    str(obj)
+                    for obj in form.cleaned_data.get(field, [])
+                    if obj.organization_id != organization.pk
+                ]
+                if foreign:
+                    form.add_error(
+                        field,
+                        _(
+                            "Not in %(organization)s, the organization "
+                            "of the build category: %(objects)s"
+                        )
+                        % {"organization": organization, "objects": ", ".join(foreign)},
+                    )
+
+    def save_existing(self, form, obj, commit=True):
+        # The form of a page opened before a pause or resume elsewhere must not
+        # write back the flag it was rendered with.
+        if "paused" not in form.changed_data:
+            form.instance.paused = form.initial["paused"]
+        obj = super().save_existing(form, obj, commit=commit)
+        if "paused" in form.changed_data:
+            if obj.paused:
+                obj.pause()
+            else:
+                obj.resume()
+        return obj
+
+
+class BuildDistributionInline(MultitenantAdminMixin, admin.StackedInline):
+    model = BuildDistribution
+    formset = BuildDistributionFormSet
+    fields = [
+        "all_devices",
+        "groups",
+        "devices",
+        "start_at",
+        "paused",
+        "distribution_page",
+    ]
+    readonly_fields = ["distribution_page"]
+    autocomplete_fields = ["groups", "devices"]
+    multitenant_shared_relations = ["groups", "devices"]
+    extra = 0
+
+    def formfield_for_dbfield(self, db_field, request, **kwargs):
+        formfield = super().formfield_for_dbfield(db_field, request, **kwargs)
+        if db_field.name == "start_at":
+            formfield.help_text = _("%(help_text)s Time zone: %(time_zone)s.") % {
+                "help_text": db_field.help_text,
+                "time_zone": timezone.get_current_timezone_name(),
+            }
+        if db_field.name == "paused":
+            # A change is a change against the page as it was rendered, not
+            # against a flag that was paused or resumed elsewhere meanwhile.
+            formfield.show_hidden_initial = True
+        return formfield
+
+    @admin.display(description=_("progress"))
+    def distribution_page(self, obj):
+        if obj._state.adding:
+            return ""
+        return format_html(
+            '<a href="{}">{}</a>',
+            change_url(BuildDistribution, obj.pk),
+            _("Distribution page"),
+        )
+
+
 @admin.register(load_model("Build"))
 class BuildAdmin(BaseAdmin):
     list_display = ["__str__", "organization", "category", "created", "modified"]
@@ -182,7 +415,7 @@ class BuildAdmin(BaseAdmin):
     list_select_related = ["category", "category__organization"]
     search_fields = ["category__name", "version", "os"]
     ordering = ["-created", "-version"]
-    inlines = [FirmwareImageInline]
+    inlines = [FirmwareImageInline, BuildDistributionInline]
     actions = ["upgrade_selected"]
     multitenant_parent = "category"
     autocomplete_fields = ["category"]
@@ -709,6 +942,239 @@ class BatchUpgradeOperationAdmin(BaseUpgradeAdmin):
     cancelled_rate.short_description = _("cancellation rate")
 
 
+@admin.register(BuildDistribution)
+class BuildDistributionAdmin(
+    BlockDeleteAllowCascadeMixin, MultitenantAdminMixin, admin.ModelAdmin
+):
+    multitenant_parent = "build__category"
+    list_display = ["build", "audience", "start_time", "status", "progress"]
+    list_select_related = ["build__category"]
+
+    def has_add_permission(self, request):
+        # distributions are added in the page of their build
+        return False
+
+    def get_urls(self):
+        name = f"{self.opts.app_label}_{self.opts.model_name}"
+        site = self.admin_site
+        return [
+            path(
+                "<uuid:pk>/progress/",
+                site.admin_view(self.progress_view),
+                name=f"{name}_progress",
+            ),
+            path(
+                "<uuid:pk>/pause/",
+                site.admin_view(self.action(self.pause_view)),
+                name=f"{name}_pause",
+            ),
+            path(
+                "<uuid:pk>/resume/",
+                site.admin_view(self.action(self.resume_view)),
+                name=f"{name}_resume",
+            ),
+            path(
+                "<uuid:pk>/resume/<uuid:device_pk>/",
+                site.admin_view(self.action(self.resume_device_view)),
+                name=f"{name}_resume_device",
+            ),
+            *super().get_urls(),
+        ]
+
+    def action(self, view):
+        def post_only(request, pk, **kwargs):
+            # The login of an expired session sends the browser back here with
+            # a GET: show the page, where the button can be pressed again.
+            if request.method != "POST":
+                return redirect(self.url("change", pk) + self.state_query(request))
+            return view(request, pk, **kwargs)
+
+        return post_only
+
+    def changelist_view(self, request, extra_context=None):
+        response = super().changelist_view(request, extra_context)
+        return render_with_page_columns(
+            response, lambda distributions: self.summaries(request, distributions)
+        )
+
+    def summaries(self, request, distributions):
+        targeted = targeted_devices(request, distributions)
+        group_counts = relation_counts(distributions, "groups")
+        device_counts = relation_counts(distributions, "devices")
+        summaries = {}
+        for distribution in distributions:
+            states = [e.state for _device, e in targeted[distribution.pk]]
+            summaries[distribution.pk] = (
+                BuildDistribution.summarize_audience(
+                    distribution.all_devices,
+                    group_counts[distribution.pk],
+                    device_counts[distribution.pk],
+                ),
+                distribution_status(distribution, states),
+                progress_text(states),
+            )
+        return summaries
+
+    @admin.display(description=_("audience"))
+    def audience(self, obj):
+        return page_column(obj)[0]
+
+    @admin.display(description=_("start time"), ordering="start_at")
+    def start_time(self, obj):
+        return start_text(obj)
+
+    @admin.display(description=_("status"))
+    def status(self, obj):
+        return page_column(obj)[1]
+
+    @admin.display(description=_("progress"))
+    def progress(self, obj):
+        return page_column(obj)[2]
+
+    def change_view(self, request, object_id, form_url="", extra_context=None):
+        distribution = self.viewed_distribution(request, object_id)
+        context = {
+            **self.admin_site.each_context(request),
+            **self.progress_context(request, distribution),
+            "opts": self.opts,
+            "title": str(distribution),
+            "build_url": change_url(Build, distribution.build_id),
+            "progress_url": self.url("progress", distribution.pk),
+        }
+        return TemplateResponse(
+            request, "admin/firmware_upgrader/distribution.html", context
+        )
+
+    def progress_view(self, request, pk):
+        distribution = self.viewed_distribution(request, pk)
+        return TemplateResponse(
+            request,
+            "admin/firmware_upgrader/distribution_progress.html",
+            self.progress_context(request, distribution),
+        )
+
+    def pause_view(self, request, pk):
+        distribution = self.changed_distribution(request, pk)
+        distribution.pause()
+        self.message_user(
+            request,
+            _("Paused: %(distribution)s") % {"distribution": distribution},
+            messages.SUCCESS,
+        )
+        return self.back_to_page(request, distribution)
+
+    def resume_view(self, request, pk):
+        distribution = self.changed_distribution(request, pk)
+        distribution.resume()
+        self.message_user(
+            request,
+            _("Resumed: %(distribution)s") % {"distribution": distribution},
+            messages.SUCCESS,
+        )
+        return self.back_to_page(request, distribution)
+
+    def resume_device_view(self, request, pk, device_pk):
+        distribution = self.changed_distribution(request, pk)
+        device = get_object_or_404(managed_devices(request), pk=device_pk)
+        target = evaluate([device])[device.pk].target
+        if target is None or target.distribution_id != distribution.pk:
+            raise Http404
+        distribution.resume(device)
+        self.message_user(
+            request,
+            _("Resumed %(device)s in %(distribution)s")
+            % {"device": device, "distribution": distribution},
+            messages.SUCCESS,
+        )
+        return self.back_to_page(request, distribution)
+
+    def viewed_distribution(self, request, pk):
+        distribution = self.get_object(request, pk)
+        if distribution is None:
+            raise Http404
+        if not self.has_view_or_change_permission(request, distribution):
+            raise PermissionDenied
+        return distribution
+
+    def changed_distribution(self, request, pk):
+        distribution = self.get_object(request, pk)
+        if distribution is None:
+            raise Http404
+        if not self.has_change_permission(request, distribution):
+            raise PermissionDenied
+        return distribution
+
+    def url(self, action, *args):
+        opts = self.opts
+        return reverse(f"admin:{opts.app_label}_{opts.model_name}_{action}", args=args)
+
+    def state_query(self, request):
+        state = request.GET.get("state")
+        return f"?{urlencode({'state': state})}" if state else ""
+
+    def back_to_page(self, request, distribution):
+        return redirect(self.url("change", distribution.pk) + self.state_query(request))
+
+    def progress_context(self, request, distribution):
+        state_filter = request.GET.get("state")
+        if state_filter not in (None, *(s.value for s in DISTRIBUTION_DEVICE_STATES)):
+            raise BadRequest(f"Unknown state {state_filter!r}")
+        targeted = targeted_devices(request, [distribution])[distribution.pk]
+        states = [e.state for _device, e in targeted]
+        can_change = self.has_change_permission(request, distribution)
+        latest_operations = dict(
+            DistributionUpgrade.objects.filter(
+                distribution=distribution,
+                operation__device_id__in=[device.pk for device, _e in targeted],
+            )
+            .order_by("operation__created")
+            .values_list("operation__device_id", "operation_id")
+        )
+        rows = []
+        for device, evaluation in targeted:
+            if state_filter not in (None, evaluation.state.value):
+                continue
+            operation_id = latest_operations.get(device.pk)
+            resumable = (
+                can_change
+                and not distribution.paused
+                and evaluation.state in (State.PAUSED, State.FAILED)
+            )
+            rows.append(
+                {
+                    "name": device.name,
+                    "url": change_url(Device, device.pk),
+                    "installed": evaluation.installed.version,
+                    "state": evaluation.state.label,
+                    "operation_url": (
+                        change_url(UpgradeOperation, operation_id)
+                        if operation_id
+                        else None
+                    ),
+                    "resume_url": (
+                        self.url("resume_device", distribution.pk, device.pk)
+                        if resumable
+                        else None
+                    ),
+                }
+            )
+        return {
+            "distribution": distribution,
+            "start": start_text(distribution),
+            "status": distribution_status(distribution, states),
+            "progress": progress_text(states),
+            "counts": [
+                (s.value, s.label, states.count(s)) for s in DISTRIBUTION_DEVICE_STATES
+            ],
+            "state_filter": state_filter,
+            "state_query": self.state_query(request),
+            "rows": rows,
+            "can_change": can_change,
+            "pause_url": self.url("pause", distribution.pk),
+            "resume_url": self.url("resume", distribution.pk),
+        }
+
+
 class DeviceFirmwareForm(forms.ModelForm):
     upgrade_options = forms.JSONField(widget=FirmwareSchemaWidget, required=False)
 
@@ -922,3 +1388,28 @@ DeviceAdmin.conditional_inlines += [DeviceFirmwareInline, DeviceUpgradeOperation
 reversion.register(model=DeviceFirmware, follow=["device"])
 reversion.register(model=UpgradeOperation)
 DeviceAdmin.add_reversion_following(follow=["devicefirmware", "upgradeoperation_set"])
+
+
+class DistributionDeviceAdmin(type(admin.site.get_model_admin(Device))):
+    """
+    Adds to the list of devices what each device has
+    installed and the build which is distributed to it.
+    """
+
+    list_display = list(type(admin.site.get_model_admin(Device)).list_display)
+    list_display.insert(list_display.index("config_status") + 1, "firmware")
+
+    def changelist_view(self, request, extra_context=None):
+        response = super().changelist_view(request, extra_context)
+        return render_with_page_columns(
+            response,
+            lambda devices: {pk: str(e) for pk, e in evaluate(devices).items()},
+        )
+
+    @admin.display(description=_("Firmware"))
+    def firmware(self, obj):
+        return page_column(obj)
+
+
+admin.site.unregister(Device)
+admin.site.register(Device, DistributionDeviceAdmin)

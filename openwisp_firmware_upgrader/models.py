@@ -3,8 +3,10 @@ from swapper import swappable_setting
 from .base.models import (
     AbstractBatchUpgradeOperation,
     AbstractBuild,
+    AbstractBuildDistribution,
     AbstractCategory,
     AbstractDeviceFirmware,
+    AbstractDistributionUpgrade,
     AbstractFirmwareImage,
     AbstractUpgradeOperation,
 )
@@ -44,3 +46,15 @@ class UpgradeOperation(AbstractUpgradeOperation):
     class Meta(AbstractUpgradeOperation.Meta):
         abstract = False
         swappable = swappable_setting("firmware_upgrader", "UpgradeOperation")
+
+
+class BuildDistribution(AbstractBuildDistribution):
+    class Meta(AbstractBuildDistribution.Meta):
+        abstract = False
+        swappable = swappable_setting("firmware_upgrader", "BuildDistribution")
+
+
+class DistributionUpgrade(AbstractDistributionUpgrade):
+    class Meta(AbstractDistributionUpgrade.Meta):
+        abstract = False
+        swappable = swappable_setting("firmware_upgrader", "DistributionUpgrade")

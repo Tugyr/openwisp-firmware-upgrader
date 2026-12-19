@@ -21,6 +21,7 @@ setup(
     install_requires=[
         "openwisp-controller~=1.3.0",
         "django-private-storage~=3.1.3",
+        "semver~=3.2.0",
     ],
     classifiers=[
         "Development Status :: 5 - Production/Stable",
