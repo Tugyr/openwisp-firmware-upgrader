@@ -72,3 +72,6 @@ Pipfile
 
 # celery
 tests/celerybeat*
+
+# scratch — notes, tmp, images, screenshots (never committed)
+/plan/
