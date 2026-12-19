@@ -355,6 +355,48 @@ class TestModels(TestUpgraderMixin, TestCase):
         self.assertEqual(operation.status, "aborted")
         self.assertIn("deactivated", operation.log)
 
+    def test_upgrade_operation_aborts_when_it_cannot_start(self):
+        device_fw = self._create_device_firmware()
+        device = device_fw.device
+        conn = device.deviceconnection_set.get()
+
+        with self.subTest("no upgrader for the update strategy of the connection"):
+            operation = UpgradeOperation(device=device, image=device_fw.image)
+            operation.full_clean()
+            operation.save()
+            with (
+                mock.patch.object(app_settings, "UPGRADERS_MAP", {}),
+                mock.patch.object(
+                    DeviceConnection, "get_working_connection", return_value=conn
+                ),
+                self.assertLogs("openwisp_firmware_upgrader.utils", level="ERROR"),
+            ):
+                operation.upgrade()
+            operation.refresh_from_db()
+            self.assertEqual(operation.status, "aborted")
+            self.assertEqual(
+                operation.log,
+                "Upgrade aborted because no upgrader could be found for "
+                f'the update strategy "{conn.update_strategy}".',
+            )
+            device_fw.refresh_from_db()
+            self.assertFalse(device_fw.installed)
+
+        with self.subTest("the device has no connection"):
+            operation = UpgradeOperation(device=device, image=device_fw.image)
+            operation.full_clean()
+            operation.save()
+            device.deviceconnection_set.all().delete()
+            operation.upgrade()
+            operation.refresh_from_db()
+            self.assertEqual(operation.status, "aborted")
+            self.assertEqual(
+                operation.log,
+                "Upgrade aborted because the device has no enabled SSH connection.",
+            )
+            device_fw.refresh_from_db()
+            self.assertFalse(device_fw.installed)
+
     def test_concurrent_cancellation_race_condition(self):
         """Test that concurrent cancellation attempts don't cause errors."""
         self._create_device_firmware(upgrade=True)

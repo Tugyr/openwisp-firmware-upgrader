@@ -949,7 +949,15 @@ class AbstractUpgradeOperation(UpgradeOptionsMixin, TimeStampedEditableModel):
             conn = DeviceConnection.get_working_connection(self.device)
         except NoWorkingDeviceConnectionError as error:
             if error.connection is None:
-                self.log_line("No device connection available")
+                self.status = "aborted"
+                self.log_line(
+                    _(
+                        "Upgrade aborted because the device "
+                        "has no enabled SSH connection."
+                    ),
+                    save=False,
+                )
+                self.save()
                 return
 
             log_template = (
@@ -993,6 +1001,16 @@ class AbstractUpgradeOperation(UpgradeOptionsMixin, TimeStampedEditableModel):
             return
         upgrader_class = get_upgrader_class_from_device_connection(conn)
         if not upgrader_class:
+            self.status = "aborted"
+            self.log_line(
+                _(
+                    "Upgrade aborted because no upgrader could be found "
+                    'for the update strategy "%(strategy)s".'
+                )
+                % {"strategy": conn.update_strategy},
+                save=False,
+            )
+            self.save()
             return
         upgrader = upgrader_class(self, conn)
         try:
