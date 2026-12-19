@@ -103,10 +103,26 @@ class BuildDetailView(ProtectedAPIMixin, generics.RetrieveUpdateDestroyAPIView):
     organization_field = "category__organization"
 
 
+class BuildBatchUpgradePermission(DjangoModelPermissions):
+    """
+    Launching a mass upgrade requires the permission to change the build,
+    as the mass upgrade action of the admin does.
+    """
+
+    perms_map = {
+        **DjangoModelPermissions.perms_map,
+        "POST": ["%(app_label)s.change_%(model_name)s"],
+    }
+
+
 class BuildBatchUpgradeView(ProtectedAPIMixin, generics.GenericAPIView):
     model = Build
     queryset = Build.objects.all().select_related("category")
     serializer_class = BatchUpgradeSerializer
+    permission_classes = (
+        IsOrganizationManager,
+        BuildBatchUpgradePermission,
+    )
     lookup_fields = ["pk"]
     organization_field = "category__organization"
 

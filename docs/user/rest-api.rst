@@ -206,6 +206,9 @@ Perform Batch Upgrade
 
 Upgrades all the devices related to the specified build ID.
 
+It requires the permission to change the build, as the mass upgrade action
+of the admin interface does.
+
 .. code-block:: text
 
     POST /api/v1/firmware-upgrader/build/{id}/upgrade/

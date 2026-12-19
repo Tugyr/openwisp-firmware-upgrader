@@ -2,7 +2,9 @@ import uuid
 from unittest import mock
 
 import swapper
-from django.contrib.auth import get_user_model
+from django.contrib.auth import get_permission_codename, get_user_model
+from django.contrib.auth.models import Permission
+from django.contrib.contenttypes.models import ContentType
 from django.test import Client, TestCase
 from django.urls import reverse
 from packaging.version import parse as parse_version
@@ -338,6 +340,34 @@ class TestBuildViews(TestAPIUpgraderMixin, TestCase):
             with self.assertNumQueries(4):
                 r = self.client.post(url)
             self.assertEqual(r.status_code, 404)
+
+    def test_api_batch_upgrade_change_permission(self):
+        """
+        The default groups grant the "add" and "change" permissions of builds
+        together: only a user who has just one of the two tells them apart.
+        """
+        env = self._create_upgrade_env()
+        url = reverse("upgrader:api_build_batch_upgrade", args=[env["build2"].pk])
+        content_type = ContentType.objects.get_for_model(Build)
+        self._login("operator", "tester")
+        for action, expected_status, expected_batches in (
+            ("add", 403, 0),
+            ("change", 201, 1),
+        ):
+            with self.subTest(f'user with only the "{action}" permission'):
+                self.operator.user_permissions.set(
+                    [
+                        Permission.objects.get(
+                            content_type=content_type,
+                            codename=get_permission_codename(action, Build._meta),
+                        )
+                    ]
+                )
+                response = self.client.post(url)
+                self.assertEqual(response.status_code, expected_status)
+                self.assertEqual(
+                    BatchUpgradeOperation.objects.count(), expected_batches
+                )
 
     def test_build_upgradeable(self):
         env = self._create_upgrade_env()
