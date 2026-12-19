@@ -42,6 +42,7 @@ from ..tasks import (
     batch_upgrade_operation,
     create_all_device_firmwares,
     create_device_firmware,
+    requeue_lost_upgrades,
     upgrade_firmware,
 )
 from ..utils import (
@@ -1081,6 +1082,23 @@ class AbstractUpgradeOperation(UpgradeOptionsMixin, TimeStampedEditableModel):
         # trigger an update on the batch operation
         if self.batch and self.status != "in-progress":
             self.batch.calculate_and_update_status()
+
+    @classmethod
+    def checksum_requested_handler(cls, instance, **kwargs):
+        """
+        Schedules the search for the lost upgrade tasks
+        of the device which requested its checksum.
+        """
+        # The signal is sent with Signal.send():
+        # an exception raised here would fail the request of the device.
+        try:
+            if cls.objects.filter(device_id=instance.pk, status="in-progress").exists():
+                requeue_lost_upgrades.delay(str(instance.pk))
+        except Exception:
+            logger.exception(
+                "Could not schedule the search for the lost upgrade tasks of device %s",
+                instance.pk,
+            )
 
     @property
     def upgrader_schema(self):

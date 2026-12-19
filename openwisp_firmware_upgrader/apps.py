@@ -2,6 +2,7 @@ from django.db.models.signals import post_save, pre_delete
 from django.utils.translation import gettext_lazy as _
 from swapper import get_model_name, load_model
 
+from openwisp_controller.config.signals import checksum_requested
 from openwisp_utils.admin_theme.menu import register_menu_group
 from openwisp_utils.api.apps import ApiAppConfig
 from openwisp_utils.utils import default_or_test
@@ -78,6 +79,7 @@ class FirmwareUpdaterConfig(ApiAppConfig):
     def connect_upgrade_signals(self):
         UpgradeOperation = load_model("firmware_upgrader", "UpgradeOperation")
         BatchUpgradeOperation = load_model("firmware_upgrader", "BatchUpgradeOperation")
+        Device = load_model("config", "Device")
 
         post_save.connect(
             UpgradeProgressPublisher.handle_upgrade_operation_post_save,
@@ -88,6 +90,11 @@ class FirmwareUpdaterConfig(ApiAppConfig):
             BatchUpgradeProgressPublisher.handle_batch_upgrade_operation_saved,
             sender=BatchUpgradeOperation,
             dispatch_uid="batch_upgrade_operation.websocket_publish",
+        )
+        checksum_requested.connect(
+            UpgradeOperation.checksum_requested_handler,
+            sender=Device,
+            dispatch_uid="device.checksum_requested.requeue_lost_upgrades",
         )
 
     def connect_delete_signals(self):

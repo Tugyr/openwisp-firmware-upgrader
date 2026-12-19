@@ -33,6 +33,14 @@ file upload, and firmware flashing.
 progress, but only before the firmware flashing phase begins (typically
 when progress is below 65%).
 
+**If the Celery worker stops**: when the device requests the checksum of
+its configuration, the task of each of its upgrade operations in progress
+is looked for in the broker and among the tasks the workers hold, and it
+is queued again for the same operation if it is found in neither. Only the
+Redis broker can be read: with any other broker, or when not every worker
+answers, nothing is queued again. If the worker stopped after flashing the
+device, the same image may be flashed again.
+
 Success
 ~~~~~~~
 
